@@ -46,9 +46,68 @@ jobs:
           name: forge_runtime
           path: build/Release/forge_runtime.exe
 
+  # Runtime de Linux (ejecutable). Va aparte: si falla, lo demás se genera igual.
+  linux-runtime:
+    runs-on: ubuntu-22.04
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Descomprimir
+        run: |
+          unzip -oq forge.zip
+          if [ -d forge ]; then cp -a forge/. .; fi
+      - name: Dependencias de Linux
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev libgl1-mesa-dev libwayland-dev libxkbcommon-dev wayland-protocols
+      - name: Compilar runtime de Linux
+        run: |
+          set +e
+          cmake -S . -B build-linux -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-linux --target forge_runtime -j4 2>&1 | tee linux_log.txt
+          code=${PIPESTATUS[0]}
+          if [ "$code" != "0" ]; then { echo "## Errores del runtime de Linux"; grep -nE "error|undefined reference" -A2 linux_log.txt | head -40; } >> "$GITHUB_STEP_SUMMARY"; fi
+          exit $code
+      - name: Renombrar
+        run: cp build-linux/forge_runtime forge_runtime_linux
+      - uses: actions/upload-artifact@v4
+        with:
+          name: forge_runtime_linux
+          path: forge_runtime_linux
+
+  # Motor para navegador (WebAssembly). Va aparte: si falla, lo demás se genera igual.
+  web-runtime:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Descomprimir
+        run: |
+          unzip -oq forge.zip
+          if [ -d forge ]; then cp -a forge/. .; fi
+      - uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: 3.1.64
+      - name: Compilar motor web
+        run: |
+          set +e
+          emcmake cmake -S web -B build-web -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-web -j4 2>&1 | tee web_log.txt
+          code=${PIPESTATUS[0]}
+          if [ "$code" != "0" ]; then { echo "## Errores del motor web"; grep -nE "error|undefined" -A2 web_log.txt | head -40; } >> "$GITHUB_STEP_SUMMARY"; fi
+          exit $code
+      - name: Reunir archivos
+        run: |
+          mkdir -p webout
+          cp build-web/forge_web.js build-web/forge_web.wasm webout/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: forge_web
+          path: webout
+
   # Editor completo para Windows. Va aparte: si falla, el APK se genera igual.
   windows-editor:
-    needs: [windows-runtime, android-apk]
+    needs: [windows-runtime, android-apk, linux-runtime, web-runtime]
     if: ${{ !cancelled() && needs.windows-runtime.result == 'success' }}
     runs-on: windows-latest
     continue-on-error: true
@@ -69,6 +128,16 @@ jobs:
         with:
           name: forge-apk
           path: template
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: forge_runtime_linux
+          path: runtime_linux
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: forge_web
+          path: runtime_web
       - name: Compilar editor de Windows
         run: |
           cmake -S . -B build
@@ -87,6 +156,8 @@ jobs:
           mkdir -p P-Maker-Windows
           cp build/Release/pmaker_editor.exe P-Maker-Windows/
           cp runtime/forge_runtime.exe P-Maker-Windows/
+          if [ -f runtime_linux/forge_runtime_linux ]; then cp runtime_linux/forge_runtime_linux P-Maker-Windows/; fi
+          if [ -d runtime_web ]; then cp runtime_web/forge_web.js runtime_web/forge_web.wasm P-Maker-Windows/ 2>/dev/null || true; fi
           cp android/app/src/main/assets/apk_sign_key.pk8 android/app/src/main/assets/apk_sign_cert.der P-Maker-Windows/
           T=$(ls template/*.apk 2>/dev/null | head -1 || true)
           if [ -n "$T" ]; then cp "$T" P-Maker-Windows/forge_template.apk; fi
@@ -97,7 +168,8 @@ jobs:
           path: P-Maker-Windows
 
   android-apk:
-    needs: [tests, windows-runtime]
+    needs: [tests, windows-runtime, linux-runtime, web-runtime]
+    if: ${{ !cancelled() && needs.tests.result == 'success' && needs.windows-runtime.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -109,6 +181,17 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: forge_runtime
+          path: android/app/src/main/assets
+      # Linux y navegador: si no se compilaron, la app simplemente no ofrecerá esas exportaciones
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: forge_runtime_linux
+          path: android/app/src/main/assets
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: forge_web
           path: android/app/src/main/assets
       - name: Juego independiente (opcional)
         if: ${{ github.event.inputs.game_dir != '' || github.event.inputs.game_pack != '' }}
@@ -134,30 +217,18 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.7
-          # La cache de Gradle puede quedar corrupta (falta un .jar y falla en pocos segundos): se desactiva
-          cache-disabled: true
       - name: Compilar APK
         run: |
           set +e
-          # Hasta 3 intentos: a veces Maven/Google falla al bajar un .jar (p. ej. kotlin-reflect)
-          for n in 1 2 3; do
-            echo "=== Intento $n de 3 ==="
-            gradle -p android assembleDebug --console=plain --refresh-dependencies 2>&1 | tee apk_log.txt
-            code=${PIPESTATUS[0]}
-            if [ "$code" = "0" ]; then break; fi
-            rm -rf ~/.gradle/caches/modules-2 || true
-            sleep 15
-          done
+          gradle -p android assembleDebug --console=plain 2>&1 | tee apk_log.txt
+          code=${PIPESTATUS[0]}
           if [ "$code" != "0" ]; then
             echo "=== ERRORES ==="
-            grep -nE "error:|error C|undefined reference|What went wrong|Could not|FAILED" -A3 apk_log.txt | head -60
-            { echo "## Errores del APK"; grep -nE "error:|undefined reference|What went wrong|Could not" -A3 apk_log.txt | head -60; } >> "$GITHUB_STEP_SUMMARY"
+            grep -nE "error:|error C|undefined reference|What went wrong|FAILED" -A3 apk_log.txt | head -60
+            { echo "## Errores del APK"; grep -nE "error:|undefined reference|What went wrong" -A3 apk_log.txt | head -60; } >> "$GITHUB_STEP_SUMMARY"
           fi
           exit $code
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ (github.event.inputs.game_dir != '' || github.event.inputs.game_pack != '') && 'game-apk' || 'forge-apk' }}
           path: android/app/build/outputs/apk/debug/*.apk
-
-
-          
