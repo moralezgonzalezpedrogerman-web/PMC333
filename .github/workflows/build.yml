@@ -231,7 +231,10 @@ jobs:
             { echo "## Errores del APK (CMake)"; grep -nE "CMake Error|Configuring incomplete|Could not|No such file" -B2 -A8 apk_log.txt | head -80; echo "## Errores del APK"; grep -nE "error:|undefined reference|What went wrong" -A3 apk_log.txt | head -60; } >> "$GITHUB_STEP_SUMMARY"
             echo "################ ERROR DE CMAKE (manda captura de ESTO) ################"
             n=$(grep -n "CXX1429" apk_log.txt | head -1 | cut -d: -f1); n=${n:-60}
-            sed -n "$((n)),$((n+45))p" apk_log.txt | cut -c1-220
+            grep -n "CMake Error" -A14 apk_log.txt | cut -c1-200 | head -60
+            echo "---- lineas despues de ggml version ----"
+            m=$(grep -n "ggml version" apk_log.txt | head -1 | cut -d: -f1); m=${m:-$((n+40))}
+            sed -n "$((m)),$((m+40))p" apk_log.txt | cut -c1-200
             echo "################ FIN ################"
           fi
           exit $code
