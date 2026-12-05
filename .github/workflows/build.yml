@@ -224,8 +224,11 @@ jobs:
           code=${PIPESTATUS[0]}
           if [ "$code" != "0" ]; then
             echo "=== ERRORES ==="
+            echo "=== CMAKE ==="
+            grep -nE "CMake Error|CMake Warning \(dev\)|Configuring incomplete|Could not|not found|No such file|Unknown CMake|add_subdirectory" -B2 -A8 apk_log.txt | head -80
+            echo "=== COMPILADOR ==="
             grep -nE "error:|error C|undefined reference|What went wrong|FAILED" -A3 apk_log.txt | head -60
-            { echo "## Errores del APK"; grep -nE "error:|undefined reference|What went wrong" -A3 apk_log.txt | head -60; } >> "$GITHUB_STEP_SUMMARY"
+            { echo "## Errores del APK (CMake)"; grep -nE "CMake Error|Configuring incomplete|Could not|No such file" -B2 -A8 apk_log.txt | head -80; echo "## Errores del APK"; grep -nE "error:|undefined reference|What went wrong" -A3 apk_log.txt | head -60; } >> "$GITHUB_STEP_SUMMARY"
           fi
           exit $code
       - uses: actions/upload-artifact@v4
