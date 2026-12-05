@@ -229,6 +229,10 @@ jobs:
             echo "=== COMPILADOR ==="
             grep -nE "error:|error C|undefined reference|What went wrong|FAILED" -A3 apk_log.txt | head -60
             { echo "## Errores del APK (CMake)"; grep -nE "CMake Error|Configuring incomplete|Could not|No such file" -B2 -A8 apk_log.txt | head -80; echo "## Errores del APK"; grep -nE "error:|undefined reference|What went wrong" -A3 apk_log.txt | head -60; } >> "$GITHUB_STEP_SUMMARY"
+            echo "################ ERROR DE CMAKE (manda captura de ESTO) ################"
+            n=$(grep -n "CXX1429" apk_log.txt | head -1 | cut -d: -f1); n=${n:-60}
+            sed -n "$((n)),$((n+45))p" apk_log.txt | cut -c1-220
+            echo "################ FIN ################"
           fi
           exit $code
       - uses: actions/upload-artifact@v4
